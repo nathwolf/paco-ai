@@ -382,7 +382,7 @@ OSStatus hotKeyHandler(EventHandlerCallRef next,EventRef event,void *ref) { [(__
 - (void)present:(NSDictionary *)value {
     if(self.quietFocus)return;
     if(self.replying)return;
-    self.currentAlert=value;self.composing=NO;self.showingPlan=NO;self.pendingReply=nil;self.replyRequest=nil;self.replyText=nil;
+    self.currentAlert=value;self.composing=[value[@"reply_attention"] boolValue];self.showingPlan=NO;self.pendingReply=nil;self.replyRequest=nil;self.replyText=nil;
     [self renderAlert];
     if([value[@"scream"] isKindOfClass:NSNumber.class]&&[value[@"scream"] boolValue])[self scream];
 }
@@ -589,6 +589,7 @@ OSStatus hotKeyHandler(EventHandlerCallRef next,EventRef event,void *ref) { [(__
         self.replyStatus=[[NSTextView alloc] initWithFrame:NSMakeRect(0,0,320,44)];self.replyStatus.editable=NO;self.replyStatus.selectable=YES;self.replyStatus.drawsBackground=NO;self.replyStatus.verticallyResizable=YES;self.replyStatus.autoresizingMask=NSViewWidthSizable;self.replyStatus.textContainer.widthTracksTextView=YES;self.replyStatus.textContainerInset=NSMakeSize(8,6);self.replyStatus.font=rounded(11.5,NSFontWeightMedium);self.replyStatus.textColor=color(0x24452E);
         self.replyStatus.string=value[@"reply_answer"]?:[self word:@"prompt" fallback:@"Tell me what changed, ask for help, or say when to check back."];[self.replyStatus setAccessibilityLabel:@"Paco’s answer"];replyScroll.documentView=self.replyStatus;[content addSubview:replyScroll];
         self.replyField=[[NSTextField alloc] initWithFrame:NSMakeRect(14,height-158-30,252,30)];self.replyField.font=rounded(13,NSFontWeightMedium);self.replyField.placeholderString=[self word:@"placeholder" fallback:@"Reply to Paco…"];self.replyField.target=self;self.replyField.action=@selector(sendReply);self.replyField.bezelStyle=NSTextFieldRoundedBezel;[self.replyField setAccessibilityLabel:@"Reply to Paco"];[content addSubview:self.replyField];
+        self.replyField.stringValue=[value[@"reply_draft"] isKindOfClass:NSString.class]?value[@"reply_draft"]:@"";
         self.sendButton=[self chunky:[self word:@"send" fallback:@"Send"] kind:@"green" frame:NSMakeRect(274,height-158-30,76,30) action:@selector(sendReply) in:content];
         self.applyButton=[self chunky:[self word:@"apply" fallback:@"Apply"] kind:@"green" frame:NSMakeRect(14,height-212-30,110,30) action:@selector(applyReply) in:content];
         self.cancelButton=[self chunky:[self word:@"cancel" fallback:@"Cancel"] kind:@"white" frame:NSMakeRect(132,height-212-30,110,30) action:@selector(cancelReply) in:content];
@@ -647,25 +648,27 @@ OSStatus hotKeyHandler(EventHandlerCallRef next,EventRef event,void *ref) { [(__
     NSString *text=[self.replyField.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if(self.replying||text.length==0)return;
     if(![text isEqual:self.replyText]){self.replyRequest=NSUUID.UUID.UUIDString;self.replyText=text;}
-    [self submitReply:@{@"action":@"notification_reply",@"notification":self.currentAlert[@"id"]?:NSNull.null,@"text":text,@"request":self.replyRequest,@"timezone":NSTimeZone.localTimeZone.name}];
+    [self submitReply:@{@"action":@"queue_reply",@"notification":self.currentAlert[@"reply_notification"]?:self.currentAlert[@"id"]?:NSNull.null,@"text":text,@"request":self.replyRequest,@"timezone":NSTimeZone.localTimeZone.name}];
 }
 - (void)applyReply { if(self.pendingReply)[self submitReply:@{@"action":@"confirm_reply",@"id":self.pendingReply,@"accept":@YES}]; }
 - (void)cancelReply { if(self.pendingReply)[self submitReply:@{@"action":@"confirm_reply",@"id":self.pendingReply,@"accept":@NO}]; }
 - (void)submitReply:(NSDictionary *)value {
     if(self.replying)return;self.replying=YES;self.sendButton.enabled=NO;self.replyField.editable=NO;self.applyButton.enabled=NO;self.cancelButton.enabled=NO;
     NSUInteger generation=++self.replyGeneration;
-    self.replyStatus.string=[self word:@"thinking" fallback:@"Thinking…"];
+    BOOL queued=[value[@"action"] isEqual:@"queue_reply"];
+    self.replyStatus.string=queued?[self word:@"saving_reply" fallback:@"Saving your note…"]:[self word:@"thinking" fallback:@"Thinking…"];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,4*NSEC_PER_SEC),dispatch_get_main_queue(),^{
-        if(self.replying&&self.replyGeneration==generation)self.replyStatus.string=[self word:@"reply_working" fallback:@"Reading your request. Your text will stay here."];
+        if(!queued&&self.replying&&self.replyGeneration==generation)self.replyStatus.string=[self word:@"reply_working" fallback:@"Reading your request. Your text will stay here."];
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC),dispatch_get_main_queue(),^{
-        if(self.replying&&self.replyGeneration==generation)self.replyStatus.string=[self word:@"reply_slow" fallback:@"Taking longer than usual. I’ll stop shortly if it doesn’t finish."];
+        if(!queued&&self.replying&&self.replyGeneration==generation)self.replyStatus.string=[self word:@"reply_slow" fallback:@"Taking longer than usual. I’ll stop shortly if it doesn’t finish."];
     });
-    NSMutableURLRequest *request=[self request:@"/api/action"];request.timeoutInterval=25;request.HTTPMethod=@"POST";[request setValue:@"1" forHTTPHeaderField:@"X-Paco"];[request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];request.HTTPBody=[NSJSONSerialization dataWithJSONObject:value options:0 error:nil];
+    NSMutableURLRequest *request=[self request:@"/api/action"];request.timeoutInterval=queued?8:25;request.HTTPMethod=@"POST";[request setValue:@"1" forHTTPHeaderField:@"X-Paco"];[request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];request.HTTPBody=[NSJSONSerialization dataWithJSONObject:value options:0 error:nil];
     [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){dispatch_async(dispatch_get_main_queue(),^{
         self.replying=NO;self.sendButton.enabled=YES;self.replyField.editable=YES;self.applyButton.enabled=YES;self.cancelButton.enabled=YES;
         NSDictionary *answer=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
         if(error||[(NSHTTPURLResponse *)response statusCode]!=200){self.replyStatus.string=answer[@"error"]?:@"I couldn’t reach Paco. Your reply is still here; try Send again.";self.replyStatus.toolTip=self.replyStatus.string;return;}
+        if(queued&&[answer[@"queued"] boolValue]){self.replyField.stringValue=@"";self.replyRequest=nil;self.replyText=nil;[self dismiss];return;}
         self.replyStatus.string=answer[@"answer"]?:@"Please try again.";self.replyStatus.toolTip=self.replyStatus.string;
         self.pendingReply=[answer[@"pending"] boolValue]?answer[@"reply"]:nil;self.applyButton.superview.hidden=!self.pendingReply;self.cancelButton.superview.hidden=!self.pendingReply;
         [self.replyStatus scrollRangeToVisible:NSMakeRange(0,0)];self.replyField.stringValue=@"";self.replyRequest=nil;self.replyText=nil;[self refreshStatus];[self.banner makeFirstResponder:self.replyField];

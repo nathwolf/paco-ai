@@ -41,6 +41,7 @@ import reminder_groups
 import intake
 import company_sync
 import workspace
+import reply_jobs
 
 BASE = Path(__file__).resolve().parent
 EXPRESSIONS = json.loads((BASE/'assets/icons/expressions.json').read_text())
@@ -70,6 +71,7 @@ def initialize(db):
     agents.initialize(db)
     import replies
     replies.initialize(db)
+    reply_jobs.initialize(db)
     import mcp_server
     mcp_server.initialize(db)
 
@@ -78,11 +80,11 @@ PLAN_REASONS = ('Your daily plan','Tu plan de hoy')
 # Native banner wording. The native app falls back to English for any missing key.
 BANNER_LABELS = {
     'en': {'focus':'Focus','later':'Later','done':'Done','ok':'Got it','reply':'Reply','send':'Send','show_plan':'Show plan','hide_plan':'Less','more_details':'More details','plan_empty':'Nothing to schedule right now.','plan_more':'+{count} more blocks','plan_one_more':'+1 more block','plan_steps':'Your next steps','plan_timing':'Suggested timing',
-           'reply_working':'Reading your request. Your text will stay here.','reply_slow':'Taking longer than usual. I’ll stop shortly if it doesn’t finish.',
+           'saving_reply':'Saving your note…','reply_working':'Reading your request. Your text will stay here.','reply_slow':'Taking longer than usual. I’ll stop shortly if it doesn’t finish.',
            'apply':'Apply','cancel':'Cancel','placeholder':'Reply to Paco…','focus_tip':'Focus for 25 minutes','later_tip':'Snooze for 15 minutes',
            'prompt':'Tell me what changed, ask for help, or say when to check back.','dismiss':'Dismiss notification','thinking':'Thinking…','open':'Open','open_tip':'Open it and focus for 25 minutes'},
     'es': {'focus':'Enfocar','later':'Luego','done':'Hecho','ok':'Entendido','reply':'Responder','send':'Enviar','show_plan':'Ver plan','hide_plan':'Menos','more_details':'Más detalles','plan_empty':'Nada que programar por ahora.','plan_more':'+{count} bloques más','plan_one_more':'+1 bloque más','plan_steps':'Tus próximos pasos','plan_timing':'Horario sugerido',
-           'reply_working':'Estoy leyendo tu solicitud. Tu texto seguirá aquí.','reply_slow':'Está tardando más de lo normal. Pararé pronto si no termina.',
+           'saving_reply':'Guardando tu nota…','reply_working':'Estoy leyendo tu solicitud. Tu texto seguirá aquí.','reply_slow':'Está tardando más de lo normal. Pararé pronto si no termina.',
            'apply':'Aplicar','cancel':'Cancelar','placeholder':'Responde a Paco…','focus_tip':'Concentrarme 25 minutos','later_tip':'Posponer 15 minutos',
            'prompt':'Cuéntame qué cambió, pide ayuda o dime cuándo volver a preguntar.','dismiss':'Cerrar aviso','thinking':'Pensando…','open':'Abrir','open_tip':'Ábrelo y concéntrate 25 minutos'},
 }
@@ -125,6 +127,9 @@ def labels(db):
 def banner_payload(db, row, now=None):
     """A queued notification plus what the native banner draws: chips, title, nudge, wording and where OPEN goes."""
     value = _banner_content(db, row, now)
+    if value.get('reason')==reply_jobs.REASON:
+        value.update(reply_jobs.feedback(db,value['id']))
+        return value
     if value.get('reason') in (scheduled_checks.REASON,reminder_groups.REASON):
         ids=reminder_groups.members(db,value['id'])
         spanish=planning.setting(db,'language','en')=='es'
@@ -357,6 +362,7 @@ def worker(path, connect, stop):
     import mattermost_events
     chat_wake=threading.Event()
     current_mattermost=lambda:settings().get('connectors',{}).get('mattermost')
+    threading.Thread(target=run_loop,args=('notification replies',stop,2,lambda:reply_jobs.run_pending(path,connect,lambda:settings().get('model')),report),daemon=True).start()
     threading.Thread(target=mattermost_events.listen,args=(stop,chat_wake,current_mattermost,gate,report),daemon=True).start()
     threading.Thread(target=run_loop,args=('Mattermost chat',stop,30,mattermost_chat,report,gate,chat_wake),daemon=True).start()
     for name,interval,step in (('task relationships',300,reconcile_obligations),('responsibility learning',60,admit_responsibilities),('calendar actions',60,calendar_actions),('project trackers',30,track_projects),('task catalog',20,catalog_tasks),('company tasks',30,sync_company),('sync',SYNC_INTERVAL,sync),('desktop capture',CAPTURE_INTERVAL,capture),('flow protection',FLOW_INTERVAL,sample_flow),('call-outs',CALLOUT_INTERVAL,call_outs)):
@@ -374,6 +380,7 @@ def state(db):
         FROM task t LEFT JOIN details d ON d.task=t.id LEFT JOIN urgency u ON u.task=t.id
         ORDER BY t.state='done',critical DESC,t.priority DESC,t.due,t.id''')]
     for task in tasks:
+        task['remind_at']=task['due'] if task['state']=='open' and task['due']>now else None
         task['snoozed_until'] = None
         if task['due'] and task['due'] > now and task['state']=='open':
             last = db.execute('SELECT action FROM intervention WHERE task=? ORDER BY at DESC LIMIT 1',(task['id'],)).fetchone()
@@ -544,6 +551,10 @@ def act(db,path,connect,data):
     if action=='notification_reply':
         import replies
         return replies.reply(db,data,settings().get('model'),now)
+    if action=='queue_reply':
+        result=reply_jobs.enqueue(db,data,now)
+        reply_jobs.kick(path,connect,lambda:settings().get('model'))
+        return result
     if action=='confirm_reply':
         import replies
         return replies.confirm(db,int(data['id']),data['accept'],now)
@@ -971,7 +982,7 @@ def make_server(path,connect,port=0):
                     if workspace.active(db) or mac_focus.active(db):return self.respond(None)
                     flow.sample(db)
                     now = time.time()
-                    for row in db.execute('SELECT * FROM notification WHERE shown IS NULL AND created>? ORDER BY (reason=?) DESC,(reason=?) DESC,id',(now-300,calendar_alerts.REASON,scheduled_checks.REASON)):
+                    for row in db.execute('SELECT * FROM notification WHERE shown IS NULL AND (created>? OR reason=?) ORDER BY (reason=?) DESC,(reason=?) DESC,id',(now-300,reply_jobs.REASON,calendar_alerts.REASON,scheduled_checks.REASON)):
                         if row['reason'] in (scheduled_checks.REASON,reminder_groups.REASON):
                             scheduled=row['reason']==scheduled_checks.REASON
                             ids=(scheduled_checks if scheduled else reminder_groups).current(db,row['id'],now)

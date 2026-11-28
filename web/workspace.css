@@ -52,3 +52,5 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 
 /* Task text can be selected without activating its editor. */
 .task-summary{cursor:pointer}.task-summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:6px}
+
+.task-dates{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0}.task-dates .deadline{font-size:10px}

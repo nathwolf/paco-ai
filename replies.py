@@ -12,6 +12,7 @@ import task_dates
 import models
 import planning
 import workflows
+import reply_dates
 
 
 def initialize(db):
@@ -78,6 +79,8 @@ def local_reminder(s, now):
 
 def local_intent(text, now=None):
     now=time.time() if now is None else now
+    dated=reply_dates.direct(text,now)
+    if dated:return dated
     s = text.lower().replace('’', "'").strip(' .!')
     s = re.sub(r'\s+', ' ', s)
     reminder = local_reminder(s, now)
@@ -244,6 +247,8 @@ def reply(db, data, config=None, now=None):
     task_row=db.execute("SELECT t.title,t.state,t.priority,COALESCE(o.owner,'') AS assignee,COALESCE(a.status,'accepted') AS intake_status FROM task t LEFT JOIN ownership o ON o.task=t.id LEFT JOIN task_attention a ON a.task=t.id WHERE t.id=?",(task,)).fetchone() if task else None
     snapshot=json.dumps(dict(task_row)) if task_row else None
     before=dict(db.execute('SELECT * FROM task WHERE id=?',(task,)).fetchone()) if task else None
+    import reply_jobs
+    full_snapshot=reply_jobs.snapshot(db,task)
     intent=local_intent(text,now)
     previous=db.execute('SELECT * FROM notification_reply WHERE notification IS ? ORDER BY id DESC LIMIT 1',(notification,)).fetchone()
     short=text.lower().strip(' .!').replace('’',"'")
@@ -298,6 +303,7 @@ def reply(db, data, config=None, now=None):
         intent={'kind':'clarify'}
         answer='I’m not sure what you mean. Try “remind me in 5 hours”, “that is done”, “help me focus” or “bother me less”. Connect a model in Settings for broader conversation.'
     intent=validate(intent)
+    reply_dates.check(text,intent,now)
     if task is None and intent['kind'] in ('done','urgent','not_urgent','snooze','attribution','mine','not_mine','assign','edit'):
         intent={'kind':'clarify'};answer='This message isn’t attached to a task. Reply to that task’s reminder so I know which one you mean.'
     with db:
@@ -310,7 +316,7 @@ def reply(db, data, config=None, now=None):
         if task and intent['kind'] not in ('clarify','memory'):
             current=db.execute("SELECT t.title,t.state,t.priority,COALESCE(o.owner,'') AS assignee,COALESCE(a.status,'accepted') AS intake_status FROM task t LEFT JOIN ownership o ON o.task=t.id LEFT JOIN task_attention a ON a.task=t.id WHERE t.id=?",(task,)).fetchone()
             fresh=db.execute('SELECT * FROM task WHERE id=?',(task,)).fetchone()
-            if not current or dict(current)!=json.loads(snapshot) or dict(fresh)!=before:
+            if not current or dict(current)!=json.loads(snapshot) or dict(fresh)!=before or reply_jobs.snapshot(db,task)!=full_snapshot:
                 raise ValueError('This task changed while I was reading your reply. Please try again.')
         pending=False
         result={'answer':('Apply this? '+describe(intent)) if pending else (answer or ''),'pending':pending}
