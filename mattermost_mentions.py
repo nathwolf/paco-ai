@@ -146,7 +146,7 @@ def prepare(db,config,model,post,thread,predict=None):
              and not workflows.forgotten(db,'mattermost',config['account']+'/'+p['id'])][-24:]
     payload=dict(current_message=public(post),thread=history,can_add_personal_task=own,
                  local_time=datetime.now().astimezone().isoformat(timespec='seconds'))
-    result=predict(payload) if predict else models.complete(model,PROMPT,payload,'mattermost')[0]
+    result=predict(payload) if predict else models.for_workflow('group mention')(model,PROMPT,payload,'mattermost')[0]
     actions=result.get('actions',[]);answer=result.get('answer','')
     if not isinstance(actions,list) or len(actions)>5 or not isinstance(answer,str) or len(answer)>6000:raise ValueError('Invalid group response')
     import mattermost_tasks as tasks

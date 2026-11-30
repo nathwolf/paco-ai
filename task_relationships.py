@@ -1,6 +1,8 @@
 """Conservative cross-source obligation matching and auditable, lossless task merges."""
 from contextlib import nullcontext
 import hashlib,json,time
+import re
+from collections import defaultdict
 import reminder_groups, scheduled_checks
 import task_dates
 import attention,models,workflows,tagging
@@ -160,6 +162,32 @@ def apply_steps(db, proposals, tasks, blocked, after):
             link_step(db,parent,child)
 
 
+def nearby(tasks, anchor):
+    """Rank candidates locally. Calendar links and source identity beat word overlap."""
+    def words(task):
+        return set(re.findall(r'\w{3,}',task['title'].casefold())) - {
+            'the','for','and','para','con','los','las','del','with','this','from','task'}
+    def keys(task):
+        return {e['source_key'] for e in task['evidence'] if e['source_key']}
+    terms, sources, events = words(anchor), keys(anchor), set(anchor['events'])
+    ranked = []
+    for task in tasks:
+        if task['id']==anchor['id'] or task['project']!=anchor['project']:
+            continue
+        common = terms & words(task)
+        score = (bool(events.intersection(task['events'])),bool(sources & keys(task)),
+                 len(common)/max(1,len(terms | words(task))),bool(anchor['deadline'] and anchor['deadline']==task['deadline']))
+        if any(score) or anchor['project'] is not None:
+            ranked.append((score,task['id']))
+    return [ident for _,ident in sorted(ranked,reverse=True)[:6]]
+
+
+def compact(task):
+    return {**task, 'evidence':[{**e,'text':e['text'][:450]} for e in task['evidence'][:3]],
+            'description':(task['description'] or '')[:400], 'corrections':task['corrections'][-2:],
+            'choices':task['choices'][-2:]}
+
+
 def reconcile(db,config,complete=None):
     initialize(db)
     if not config or not permitted(config,'chat'):return 0
@@ -183,16 +211,49 @@ def reconcile(db,config,complete=None):
     fingerprint=stamp([tasks,examples,negatives,grouped,steps,checks,after,'steps-v1'])
     old=db.execute("SELECT value FROM preference WHERE key='relationships_checked'").fetchone()
     if old and old[0]==fingerprint:return 0
-    result,_=(complete or models.complete)(config,PROMPT,{'tasks':tasks,'explicit_merge_examples':examples,'keep_separate_examples':negatives,'grouped_examples':grouped,'step_examples':steps,'first_check_examples':checks,'new_after':after},'chat')
+    policy=stamp([examples,negatives,grouped,steps,checks,int(floor[0]) if floor else None])
+    versions={str(t['id']):stamp([policy,t]) for t in tasks}
+    previous=db.execute("SELECT value FROM preference WHERE key='relationship_versions'").fetchone()
+    previous=json.loads(previous[0]) if previous and old else {}
+    changed_ids=[t['id'] for t in tasks if versions[str(t['id'])]!=previous.get(str(t['id']))]
+    anchors=changed_ids[:3] if len(tasks)>10 else changed_ids
+    selected=set(anchors)
+    for ident in anchors:
+        selected.update(nearby(tasks,byid[ident]))
+    if len(tasks)<=10:selected=set(byid)
+    retained=defaultdict(list)
+    for row in db.execute('SELECT * FROM reminder_member'):
+        task=byid.get(row['task'])
+        if task and reminder_groups.signature(task)==row['signature']:
+            retained[(row['cohort'],row['label'])].append(task)
+    preserved=[dict(tasks=[t['id'] for t in group],label=label,confidence='high',
+                    quotes=[dict(task=t['id'],quote=t['title']) for t in group])
+               for (cohort,label),group in retained.items()
+               if not set(anchors).intersection(t['id'] for t in group)
+               and len(group)==len(cohort.split(','))]
+    result={'merges':[]}
+    if selected:
+        result,_=(complete or models.for_workflow('relationships'))(config,PROMPT,{
+            'tasks':[compact(t) for t in tasks if t['id'] in selected],'explicit_merge_examples':examples,
+            'keep_separate_examples':negatives,'grouped_examples':grouped,'step_examples':steps,
+            'first_check_examples':checks,'new_after':after},'chat')
+    import jev
+    jev.relation_comparison([t for t in tasks if t['id'] in selected],result)
     proposals=result.get('merges')
     if not isinstance(proposals,list):raise ValueError('Invalid task relationships')
+    if jev.route('relationships')=='live':
+        # Verify proposals before opening the SQLite write transaction.
+        proposals=[d for d in proposals if isinstance(d,dict) and type(d.get('keep')) is int and type(d.get('other')) is int
+                   and d['keep'] in selected and d['other'] in selected
+                   and jev.verify_pair(byid[d['keep']],byid[d['other']],'duplicate' if d.get('relationship')=='duplicate' else 'group')]
     byid={t['id']:t for t in tasks};changed=0
     with db:
         db.execute('BEGIN IMMEDIATE')
         if stamp(snapshot(db,config))!=stamp(tasks) or blocked!=reminder_groups.separate_pairs(db):return 0
         used=set()
         distinct=reminder_groups.distinct_pairs(db,byid)
-        if steps:apply_steps(db,result.get('steps'),byid,distinct,after)
+        visible={i:t for i,t in byid.items() if i in selected}
+        if steps:apply_steps(db,result.get('steps'),visible,distinct,after)
         # One-time joint checks preserve both deliverables, even after the reminder fires.
         joint={tuple(r) for r in db.execute("""SELECT a.task,b.task FROM check_example_task a
             JOIN check_example_task b ON a.example=b.example AND a.task<b.task""")}
@@ -201,7 +262,7 @@ def reconcile(db,config,complete=None):
         for d in proposals:
             if not isinstance(d,dict):continue
             keep=d.get('keep');other=d.get('other')
-            if type(keep) is not int or type(other) is not int or keep==other or keep not in byid or other not in byid or {keep,other}&used:continue
+            if type(keep) is not int or type(other) is not int or keep==other or keep not in selected or other not in selected or {keep,other}&used:continue
             if tuple(sorted((keep,other))) in distinct:continue
             a,b=byid[keep],byid[other]
             if d.get('confidence')!='high' or not compatible(db,a,b,d.get('relationship')):continue
@@ -215,7 +276,10 @@ def reconcile(db,config,complete=None):
                 db.execute('ROLLBACK TO merge_candidate');db.execute('RELEASE merge_candidate');continue
             db.execute('RELEASE merge_candidate');changed+=applied;used.update((keep,other))
         schedules={e['id']:e for e in checks}
-        scheduled_checks.apply_checks(db,result.get('checks'),byid,schedules,after,used,time.time())
-        reminder_groups.replace(db,result.get('groups',[]),byid,used)
-        db.execute("INSERT OR REPLACE INTO preference VALUES('relationships_checked',?)",(fingerprint,))
+        scheduled_checks.apply_checks(db,result.get('checks'),visible,schedules,after,used,time.time())
+        groups=[g for g in result.get('groups',[]) if isinstance(g,dict) and isinstance(g.get('tasks'),list) and all(type(i)==int and i in selected for i in g['tasks'])]
+        reminder_groups.replace(db,groups+preserved,byid,used)
+        previous.update({str(i):versions[str(i)] for i in anchors})
+        db.execute("INSERT OR REPLACE INTO preference VALUES('relationship_versions',?)",(json.dumps(previous),))
+        db.execute("INSERT OR REPLACE INTO preference VALUES('relationships_checked',?)",(fingerprint if len(anchors)==len(changed_ids) else 'pending',))
     return changed

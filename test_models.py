@@ -32,7 +32,8 @@ class Providers(unittest.TestCase):
         self.assertEqual([c[1] for c in calls],[15,180])
         self.assertIn('shell_tool',calls[0][0])
         self.assertIn('model_reasoning_effort="low"',calls[0][0])
-        self.assertNotIn('shell_tool',calls[1][0])
+        self.assertIn('shell_tool',calls[1][0])
+        self.assertIn('plugins',calls[1][0])
 
     def test_notification_http_uses_shorter_timeout_and_output(self):
         calls=[]

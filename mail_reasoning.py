@@ -147,7 +147,7 @@ def configure(argv):
 
 def infer(config, conversation):
     import models
-    return models.complete(config, PROMPT, conversation, "gmail")[0]
+    return models.for_workflow('gmail intake')(config, PROMPT, conversation, "gmail")[0]
 
 
 def initialize(db):
@@ -182,7 +182,13 @@ def analyze(db, thread, settings, owner, predict=infer):
     waiting=[dict(r) for r in db.execute("SELECT * FROM waiting WHERE status='waiting'") if r['thread']==thread['id'] or r['thread'].rstrip('/').endswith('/'+thread['id'])]
     import project_brains
     watches=scheduled_checks.conditions(db,'gmail',owner)
-    result = predict(settings, {"reminder_conditions":watches,"responsibility_corrections":attention.corrections(db,settings),"project_briefs":project_brains.context(db),"owner": owner, "messages": msgs, "existing": existing, "waiting":waiting,"local_time":__import__("datetime").datetime.now().astimezone().isoformat()}) if msgs else {"actions":[]}
+    import jev
+    def extract():
+        return predict(settings, {"reminder_conditions":watches,"responsibility_corrections":attention.corrections(db,settings),"project_briefs":project_brains.context(db),"owner": owner, "messages": msgs, "existing": existing, "waiting":waiting,"local_time":__import__("datetime").datetime.now().astimezone().isoformat()})
+    routine = len(msgs)==1 and msgs[0]['automated'] and mail_noise.routine_account_action(msgs[0].get('subject') or '')
+    protected = bool(existing or waiting or watches)
+    result = (jev.triage('gmail',msgs,extract,protected=protected)
+              if msgs and (protected or not routine) else {"actions":[]})
     actions = result["actions"]
     if not isinstance(actions, list):
         raise ValueError("invalid actions")

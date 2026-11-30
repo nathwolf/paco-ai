@@ -77,12 +77,39 @@ def sync(db, config, complete=None, now=None):
     if not (models.is_local(config) or 'chat' in config.get('allowed_sources',[])):
         calendar_ids={r[0] for r in db.execute('SELECT task FROM calendar_task_link')}
         existing=[t for t in existing if t['id'] in calendar_ids]
-    result,_=(complete or models.complete)(config,PROMPT,dict(events=contexts,identities=sorted(attention.identities(db)),
+    if len(existing)>16:
+        def terms(text):
+            return set(re.findall(r'\w{3,}',text.casefold()))-{'and','the','para','con','del','with'}
+        titles={task['id']:terms(task['title']) for task in existing}
+        relevant=set()
+        for event in contexts:
+            relevant.update(r[0] for r in db.execute('SELECT task FROM calendar_task_link WHERE event=?',(event['id'],)))
+            words=terms(event['title']+' '+(event.get('description') or '')[:500])
+            scores=sorted(((len(words & ts)/max(1,len(words | ts)),ident) for ident,ts in titles.items()),reverse=True)
+            relevant.update(ident for score,ident in scores[:6] if score)
+        existing=[task for task in existing if task['id'] in relevant]
+    import jev
+    decisions={}
+    active=[]
+    for event in contexts:
+        title,description=event['title'],event.get('description') or ''
+        decision=jev.choose('calendar',{'title':title[:180],'description':description[:500]},
+            jev.CALENDAR_INSTRUCTION,jev.INTAKE)
+        if decision:decisions[event['id']]=decision
+        if (decision and decision[0]=='live' and decision[2]=='information' and decision[3]>=.98
+                and len(title)<=180 and len(description)<=500
+                and not db.execute('SELECT 1 FROM calendar_task_link WHERE event=?',(event['id'],)).fetchone()):
+            continue
+        active.append(event)
+    result,_=(complete or models.for_workflow('calendar intake'))(config,PROMPT,dict(events=active,identities=sorted(attention.identities(db)),
         project_briefs=project_brains.context(db),responsibility_corrections=attention.corrections(db,config),
-        existing_tasks=existing,local_time=datetime.fromtimestamp(now).astimezone().isoformat()),'calendar')
+        existing_tasks=existing,local_time=datetime.fromtimestamp(now).astimezone().isoformat()), 'calendar') if active else ({'actions':[]},{})
     actions=result.get('actions')
     if not isinstance(actions,list) or len(actions)>40:raise ValueError('Invalid calendar action response')
-    byid={e['id']:e for e in contexts};prepared=[];counts={}
+    for ident,decision in decisions.items():
+        jev.compare('calendar',decision,(decision[2]=='information')==(
+            not any(isinstance(a,dict) and a.get('event')==ident for a in actions)))
+    byid={e['id']:e for e in active};prepared=[];counts={}
     existing_ids={t['id'] for t in existing}
     for action in actions:
         if not isinstance(action,dict):raise ValueError('Invalid calendar action')

@@ -135,32 +135,62 @@ def proof(db,task,context,result):
     return None
 
 
+def has_later_evidence(task, context):
+    since=context['since']
+    for change,at in task['corrections']:
+        if '"state"' in change:
+            since=max(since,at)
+    return any(float(m['date'])/1000>since for m in context.get('messages',[])) or any(
+        r['at']>since for r in context.get('completed_related',[]))
+
+
 def review(db,config,complete=None,reader=None,now=None,limit=3,task_ids=None):
     initialize(db);now=time.time() if now is None else now
     if not config or not all(task_relationships.permitted(config,s) for s in ['chat','gmail']):return 0
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='mail_task'").fetchone():return 0
     tasks=[t for t in task_relationships.snapshot(db,config) if (task_ids is None or t['id'] in task_ids) and t['state'] in ('open','focus','blocked') and
            db.execute('SELECT 1 FROM mail_task WHERE task=?',(t['id'],)).fetchone()]
+    db.execute('CREATE TABLE IF NOT EXISTS completion_input(task INTEGER PRIMARY KEY, digest TEXT)')
+    # A new receipt can arrive in a different thread than the original request.
+    cursor=list(map(tuple,db.execute('SELECT owner,version FROM gmail_cursor ORDER BY owner'))) if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='gmail_cursor'").fetchone() else []
+    def version(task):
+        return task_relationships.stamp([task,cursor,completed_related(db,task['id'])])
     candidates=[]
     for task in tasks:
         previous=db.execute('SELECT * FROM completion_check WHERE task=?',(task['id'],)).fetchone()
-        if task_ids is None and previous and previous['fingerprint']==task_relationships.stamp(task) and now-previous['checked']<(300 if previous['verdict']=='unavailable' else 21600):continue
+        if task_ids is None and previous and previous['fingerprint']==version(task) and now-previous['checked']<(300 if previous['verdict']=='unavailable' else 21600):continue
         candidates.append((previous['checked'] if previous else 0,task))
     sources=Reader();changed=0
     try:
         for _,task in sorted(candidates,key=lambda x:(x[0],x[1]['id']))[:limit]:
-            fingerprint=task_relationships.stamp(task)
+            fingerprint=version(task)
             try:context=(reader or sources.read)(db,task)
             except Exception:
                 with db:db.execute('INSERT OR REPLACE INTO completion_check VALUES(?,?,?,?,?)',(task['id'],fingerprint,now,'unavailable','Source unavailable; task unchanged'))
                 continue
-            result,_=(complete or models.complete)(config,PROMPT,{'task':task,'context':context},'gmail')
+            digest=task_relationships.stamp([task,context,config.get('provider'),config.get('model')])
+            old=db.execute('SELECT digest FROM completion_input WHERE task=?',(task['id'],)).fetchone()
+            if old and old[0]==digest:
+                with db:db.execute('UPDATE completion_check SET checked=?,fingerprint=? WHERE task=?',(now,fingerprint,task['id']))
+                continue
+            if has_later_evidence(task,context):
+                # Originals are also in messages; referencing them by id saves sending each body twice.
+                headers=[{k:v for k,v in m.items() if k!='text'} for m in context.get('originals',[])]
+                payload={'task':task_relationships.compact(task),'context':dict(context,originals=headers)}
+                result,_=(complete or models.for_workflow('completion'))(config,PROMPT,payload,'gmail')
+            else:
+                result={'verdict':'pending','reason':'No evidence after the original obligation or last state correction.'}
             message=proof(db,task,context,result)
+            import jev
+            if not jev.completion_comparison(task,context,bool(message)):
+                message=None
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 current=next((t for t in task_relationships.snapshot(db,config) if t['id']==task['id']),None)
-                if current is None or task_relationships.stamp(current)!=fingerprint:continue
+                if current is None or version(current)!=fingerprint:continue
                 if context.get('completed_related',[])!=completed_related(db,task['id']):continue
+                db.execute('INSERT OR REPLACE INTO completion_input VALUES(?,?)',(task['id'],digest))
                 verdict='pending'
                 if message:
                     # Retain exact private proof locally, plus an ordinary completion audit.

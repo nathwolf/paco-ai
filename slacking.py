@@ -209,7 +209,7 @@ def judge(db, config, snapshot, activity, late, now, complete=None):
     if models.is_local(config) or 'chat' in config.get('allowed_sources', []):
         data['late_tasks'] = [r['title'] for r in late[:8]]          # task titles only with the tasks permission
     try:
-        result, _ = (complete or models.complete)(config, SYSTEM, data, CONSENT)
+        result, _ = (complete or models.for_workflow('activity'))(config, SYSTEM, data, CONSENT)
         verdict = result.get('verdict') if result.get('verdict') in ('distraction', 'work', 'unclear') else 'unclear'
         label = re.sub(r'\s+', ' ', str(result.get('label') or '')).strip()[:40]
         roast = re.sub(r'\s+', ' ', str(result.get('roast') or '')).strip()[:120]

@@ -23,7 +23,7 @@ CASES=[
 ]
 
 def main():
-    config=app.settings().get('meeting_model') or app.settings().get('model')
+    config=app.meeting_config()
     if not config:raise SystemExit('Configure a summary model in Paco first. No live-model evaluation has been run.')
     failed=[]
     with tempfile.TemporaryDirectory(prefix='paco-meeting-eval-') as temp:

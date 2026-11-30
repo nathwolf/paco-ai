@@ -65,6 +65,11 @@ def snapshot(db, task, config):
     # Recheck a changed calendar even when it still refers to the same task.
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='calendar_task_link'").fetchone():
         value['calendar_versions']=[r[0] for r in db.execute('SELECT c.payload FROM calendar_task_link l JOIN calendar_task_context c ON c.event=l.event WHERE l.task=?',(task,))]
+    if value['source'] in ('gmail','mattermost'):
+        link,revision,column = ('mail_task','mail_revision','thread') if value['source']=='gmail' else (
+            'mattermost_task','mattermost_revision','key')
+        if db.execute('SELECT count(*) FROM sqlite_master WHERE name IN (?,?)',(link,revision)).fetchone()[0]==2:
+            value['versions']=[tuple(r) for r in db.execute(f'SELECT DISTINCT r.{column},r.version FROM {revision} r JOIN {link} l USING({column}) WHERE l.task=? ORDER BY 1',(task,))]
     value['choices']=db.execute('SELECT COALESCE(MAX(id),0) FROM attention_event WHERE task=?',(task,)).fetchone()[0]
     value['identities']=sorted(attention.identities(db))
     value['preferences']=[dict(r) for r in db.execute("SELECT key,value FROM learned WHERE status='accepted' AND key='personal_appointment_preparation'")]
@@ -216,10 +221,11 @@ def review(db,settings,complete=None,reader=None,now=None,limit=8):
     initialize(db);config=settings.get('model')
     if not config:return 0
     now=time.time() if now is None else now
+    db.execute('CREATE TABLE IF NOT EXISTS ownership_input(task INTEGER PRIMARY KEY, digest TEXT)')
     sources=Sources(settings);changed=0
     try:
         pending=[]
-        for row in db.execute("SELECT task FROM task_attention a JOIN task t ON t.id=a.task WHERE a.status='suggested' AND t.state IN ('open','focus','blocked') ORDER BY t.id"):
+        for row in db.execute("SELECT task FROM task_attention a JOIN task t ON t.id=a.task WHERE a.status='suggested' AND t.state IN ('open','focus','blocked') ORDER BY coalesce((SELECT checked FROM responsibility_review WHERE task=t.id),0),t.id"):
             value=snapshot(db,row[0],config)
             category='chat' if value['source'] in ('github','github_reviews') else value['source']
             if category not in ('chat','gmail','mattermost','calendar') or not (models.is_local(config) or category in config.get('allowed_sources',[])):continue
@@ -236,9 +242,14 @@ def review(db,settings,complete=None,reader=None,now=None,limit=8):
             except Exception:
                 with db:db.execute('INSERT OR REPLACE INTO responsibility_review VALUES(?,?,?,?,?)',(value['id'],fingerprint(value),now,'error','Source unavailable; left for review'))
                 continue
+            digest=fingerprint([value,context,config.get('provider'),config.get('model')])
+            previous=db.execute('SELECT digest FROM ownership_input WHERE task=?',(value['id'],)).fetchone()
+            if previous and previous[0]==digest:
+                with db:db.execute('UPDATE responsibility_review SET checked=? WHERE task=?',(now,value['id']))
+                continue
             groups.setdefault(category,[]).append((value,context))
         for category,items in groups.items():
-            result,_=(complete or models.complete)(config,PROMPT,{'identities':sorted(attention.identities(db)),
+            result,_=(complete or models.for_workflow('ownership'))(config,PROMPT,{'identities':sorted(attention.identities(db)),
                 'local_time':__import__('datetime').datetime.fromtimestamp(now).astimezone().isoformat(),
                 'tasks':[dict(id=v['id'],title=v['title'],responsibility=v['kind'],project=v['project'],
                     roles=v['brief'],corrections=v['corrections'],preferences=v['preferences'],source=v['source'],context=c) for v,c in items]},category)
@@ -249,8 +260,16 @@ def review(db,settings,complete=None,reader=None,now=None,limit=8):
                 if not isinstance(d,dict) or type(d.get('task')) is not int or d['task'] not in byid or d['task'] in seen:raise ValueError('Invalid ownership task ID')
                 seen.add(d['task'])
             for d in decisions:
-                v,c=byid[d['task']];changed+=apply(db,v,c,d,config,now)
+                v,c=byid[d['task']]
+                import jev
+                if not jev.owner_comparison(v['source'],v,c,d.get('verdict')):
+                    d=dict(task=v['id'],verdict='unclear',reason='Ownership checks differed')
+                changed+=apply(db,v,c,d,config,now)
             for ident in byid.keys()-seen:
                 v,c=byid[ident];apply(db,v,c,{'verdict':'unclear','reason':'Ownership assessment was incomplete'},config,now)
+            with db:
+                for v,c in items:
+                    db.execute('INSERT OR REPLACE INTO ownership_input VALUES(?,?)',
+                               (v['id'],fingerprint([v,c,config.get('provider'),config.get('model')])))
     finally:sources.close()
     return changed

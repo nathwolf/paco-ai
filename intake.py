@@ -75,7 +75,7 @@ def preview(db,text,config,complete=None):
     if not isinstance(text,str) or not 1<=len(text.strip())<=40000:raise ValueError('Paste 1–40,000 characters')
     if not config:raise ValueError('Connect your model in Settings to break down a brief')
     projects=tagging.projects(db)
-    value,_=(complete or models.complete)(config,SYSTEM,{'brief':text,'projects':projects,'now':datetime.now().astimezone().isoformat()},'chat')
+    value,_=(complete or models.for_workflow('task intake'))(config,SYSTEM,{'brief':text,'projects':projects,'now':datetime.now().astimezone().isoformat()},'chat')
     plan=validate_plan(value,[p['id'] for p in projects]);ident=str(uuid.uuid4())
     with db:
         db.execute('DELETE FROM intake_draft WHERE created<? AND applied IS NULL',(time.time()-14*86400,))

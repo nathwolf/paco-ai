@@ -235,7 +235,10 @@ def sync(db, config, model, now=None, client=None, predict=None):
         watches=scheduled_checks.conditions(db,'mattermost',account+'/'+channel)
         payload = dict(reminder_conditions=watches,responsibility_corrections=attention.corrections(db,model),project_briefs=project_brains.context(db),owner=config['user_id'],username=config['username'],channel=row['channel'],messages=messages,
             existing=existing,update_messages=updates,history=[h for h in row.get('history',[]) if not workflows.forgotten(db,'mattermost',account+'/'+h['id'])],local_time=datetime.fromtimestamp(now).astimezone().isoformat())
-        value = predict(payload) if predict else models.complete(model,PROMPT,payload,'mattermost')[0]
+        import jev
+        def extract():
+            return predict(payload) if predict else models.for_workflow('chat intake')(model,PROMPT,payload,'mattermost')[0]
+        value = jev.triage('mattermost', messages, extract, protected=bool(existing or watches or payload['history']))
         actions = value.get('actions')
         if not isinstance(actions,list) or len(actions)>20: raise ValueError('Invalid Mattermost task extraction')
         prepared=[]

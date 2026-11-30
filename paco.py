@@ -272,6 +272,9 @@ def main(argv=None):
             'optional':{name:importlib.util.find_spec(name) is not None for name in ('keyring','requests','google_auth_oauthlib')}},indent=2))
         return
     with closing(connect(args.db)) as db:
+        if args.cmd in ('run','sync','mcp'):
+            import workflow_usage
+            workflow_usage.configure(str(args.db)+'.usage')
         now = time.time()
         if args.cmd in ('mcp','mcp-grant'):
             import mcp_server

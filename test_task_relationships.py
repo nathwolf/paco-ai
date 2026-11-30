@@ -93,6 +93,17 @@ class Completions(unittest.TestCase):
    if scenario=='future':result['verdict']='pending'
    if scenario=='invented':result['quote']='Not in the email'
    self.assertIsNone(c.proof(self.db,next(t for t in r.snapshot(self.db,self.config) if t['id']==task),context,result))
+ def test_same_evidence_after_six_hours_does_not_repeat_inference(self):
+  task,context,result=self.setup_completion()
+  predict=self.model({'verdict':'pending'})
+  reader=Mock(return_value=context)
+  c.review(self.db,self.config,predict,reader,now=10000)
+  c.review(self.db,self.config,predict,reader,now=32000)
+  self.assertEqual(predict.call_count,1)
+  context['messages'][1]['text']+=' New relevant evidence.'
+  c.review(self.db,self.config,predict,reader,now=54000)
+  self.assertEqual(predict.call_count,2)
+
  def test_reopened_task_not_closed_from_older_proof(self):
   task,context,result=self.setup_completion();workflows.correct_task(self.db,task,state='open')
   self.assertEqual(c.review(self.db,self.config,self.model(result),Mock(return_value=context)),0)

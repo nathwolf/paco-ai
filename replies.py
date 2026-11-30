@@ -26,7 +26,7 @@ def initialize(db):
         db.execute('ALTER TABLE notification_reply ADD COLUMN snapshot TEXT')
 
 
-def local_reminder(s, now):
+def local_reminder(s, now, zone=None):
     """Resolve bounded postponements without model startup or network latency.
 
     Full matches deliberately exclude negations, conditions and multiple changes.
@@ -60,7 +60,7 @@ def local_reminder(s, now):
         hour = hour % 12 + (12 if period == 'pm' else 0)
     if not 0 <= hour <= 23 or not 0 <= minute <= 59:
         return None
-    local = datetime.fromtimestamp(now)
+    local = datetime.fromtimestamp(now,zone)
     target = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if day in ('tomorrow', 'mañana'):
         target += timedelta(days=1)
@@ -77,13 +77,13 @@ def local_reminder(s, now):
     return {'kind':'edit', 'remind_at':target.astimezone().isoformat()}
 
 
-def local_intent(text, now=None):
+def local_intent(text, now=None, zone=None):
     now=time.time() if now is None else now
-    dated=reply_dates.direct(text,now)
+    dated=reply_dates.direct(text,now,zone)
     if dated:return dated
     s = text.lower().replace('’', "'").strip(' .!')
     s = re.sub(r'\s+', ' ', s)
-    reminder = local_reminder(s, now)
+    reminder = local_reminder(s, now, zone)
     if reminder:
         return reminder
     if re.fullmatch(r"(?:that(?: is|'s)|it(?: is|'s)|this is|i am|i'm)?\s*done|i (?:finished|completed) (?:it|this|that)|mark (?:it|this|that) (?:as )?done", s):
@@ -95,7 +95,7 @@ def local_intent(text, now=None):
     month_names='|'.join(calendar.month_name[1:]).lower()
     month=re.fullmatch(r"(?:i cannot do this|i can't do this|i cannot|i can't|remind me|postpone this|snooze this) (?:until|in) ("+month_names+r")(?: (\d{4}))?",s)
     if month:
-        local=datetime.fromtimestamp(now)
+        local=datetime.fromtimestamp(now,zone)
         number=list(calendar.month_name).index(month[1].title())
         year=int(month[2]) if month[2] else local.year+(number<=local.month)
         target=local.replace(year=year,month=number,day=1,hour=9,minute=0,second=0,microsecond=0)
@@ -249,7 +249,10 @@ def reply(db, data, config=None, now=None):
     before=dict(db.execute('SELECT * FROM task WHERE id=?',(task,)).fetchone()) if task else None
     import reply_jobs
     full_snapshot=reply_jobs.snapshot(db,task)
-    intent=local_intent(text,now)
+    zone=data.get('timezone')
+    try: zoneinfo=ZoneInfo(zone) if zone else None
+    except (KeyError,ValueError,TypeError):raise ValueError('Invalid reply timezone') from None
+    intent=local_intent(text,now,zoneinfo)
     previous=db.execute('SELECT * FROM notification_reply WHERE notification IS ? ORDER BY id DESC LIMIT 1',(notification,)).fetchone()
     short=text.lower().strip(' .!').replace('’',"'")
     yes=short in ('yes','yes please','yes they did','yes he did','yes she did')
@@ -272,13 +275,9 @@ def reply(db, data, config=None, now=None):
         briefs=project_brains.context(db,project['id']) if project else []
         briefs=[{k:b[k] for k in ('name','objective','my_roles') if k in b} for b in briefs]
         details=db.execute('SELECT goal,minutes,deadline FROM details WHERE task=?',(task,)).fetchone() if task else None
-        zone=data.get('timezone')
-        if zone:
-            try:ZoneInfo(zone)
-            except (ValueError,TypeError,KeyError):raise ValueError('Invalid reply timezone') from None
         context={'responsibility_corrections':attention.corrections(db,config,limit=3),'project_briefs':briefs,'reply':text,
                  'task':dict(before,**dict(task_row),**dict(details or {})) if task else None,
-                 'local_time':datetime.fromtimestamp(now).astimezone().isoformat(),
+                 'local_time':(datetime.fromtimestamp(now,zoneinfo) if zoneinfo else datetime.fromtimestamp(now).astimezone()).isoformat(),
                  'timezone':zone or str(datetime.fromtimestamp(now).astimezone().tzinfo),
                  'preferences':{k:planning.setting(db,k) for k in ('mode','hours','workdays','goal','notification_gap')},
                  'accepted_feedback':[dict(r) for r in db.execute("SELECT key,value FROM learned WHERE status='accepted' AND key LIKE 'reply_%' LIMIT 8")],
@@ -295,6 +294,16 @@ def reply(db, data, config=None, now=None):
             return value
         context=bounded(context);context['reply']=text
         value,_=models.quick_reply(config,SYSTEM,context)
+        import jev
+        if jev.route('reply intent')=='shadow' and isinstance(value.get('intent'),dict):
+            import threading
+            threading.Thread(target=jev.observe,args=('reply intent','tasks',{'reply':text[:500]},
+                             'Which operation is requested?',jev.REPLY_OPTIONS,value['intent'].get('kind')),
+                             daemon=True).start()
+        if jev.route('reply intent')=='live' and isinstance(value.get('intent'),dict):
+            if not jev.observe('reply intent','tasks',{'reply':text[:500]},'Which operation is requested?',
+                               jev.REPLY_OPTIONS,value['intent'].get('kind')):
+                value={'intent':{'kind':'clarify'},'answer':'Which change should I make to this task?'}
         intent=validate(value.get('intent'))
         answer=value.get('answer','')
         if not isinstance(answer,str) or len(answer)>1500 or (intent['kind']=='clarify' and not answer.strip()):
@@ -303,7 +312,12 @@ def reply(db, data, config=None, now=None):
         intent={'kind':'clarify'}
         answer='I’m not sure what you mean. Try “remind me in 5 hours”, “that is done”, “help me focus” or “bother me less”. Connect a model in Settings for broader conversation.'
     intent=validate(intent)
-    reply_dates.check(text,intent,now)
+    if intent.get('kind')=='edit' and zoneinfo:
+        for field in ('remind_at','deadline'):
+            value=intent.get(field)
+            if isinstance(value,str) and len(value)==10:
+                intent[field]=datetime.fromisoformat(value).replace(tzinfo=zoneinfo,hour=9 if field=='remind_at' else 0).isoformat()
+    reply_dates.check(text,intent,now,zoneinfo)
     if task is None and intent['kind'] in ('done','urgent','not_urgent','snooze','attribution','mine','not_mine','assign','edit'):
         intent={'kind':'clarify'};answer='This message isn’t attached to a task. Reply to that task’s reminder so I know which one you mean.'
     with db:

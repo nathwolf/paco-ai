@@ -104,3 +104,52 @@ function activityFields(){const p=$('#activity-provider').value;$('#activity-mod
 $('#activity-provider').onchange=activityFields;
 form('#activity-model-form',async f=>{await act({action:'activity_model',provider:f.elements.provider.value,model:f.elements.model.value,endpoint:f.elements.endpoint.value,key:f.elements.key.value,allow_activity:f.elements.allow_activity.checked,allow_tasks:f.elements.allow_tasks.checked,remote_processing:f.elements.remote_processing.checked,json_mode:f.elements.json_mode.checked,max_tokens:256});f.elements.key.value='';});
 $('#activity-model-test').onclick=async()=>{try{const r=await act({action:'model_test',which:'activity'});saved(r.message);}catch(e){notice(e.message);}};
+
+const usagePanel = $('#usage-panel');
+const usageForm = $('#usage-settings');
+const routeNames = {tasks:'Task project tagging',gmail:'Email triage',calendar:'Calendar triage',mattermost:'Mattermost triage',ownership:'Ownership verification',completion:'Completion verification',relationships:'Merge verification','reply intent':'Reply interpretation'};
+for (const [source,label] of Object.entries(routeNames)) {
+  const field = node('label',label+' ');
+  const select = node('select');
+  select.name=source;
+  for (const [value,text] of Object.entries({off:'Off',shadow:'Compare only',live:'Use evaluated route'})) select.add(new Option(text,value));
+  field.append(select);
+  $('#usage-routes').append(field);
+}
+async function showUsage(loadSettings) {
+  const response=await fetch('/api/usage?days='+$('#usage-days').value);
+  if (!response.ok) throw Error('Usage is unavailable');
+  const data=await response.json(), box=$('#usage-results');
+  box.replaceChildren();
+  const readable=x=>x==null?'unavailable':x.toLocaleString();
+  if(!data.rows.length) box.append(node('p','No model calls recorded in this period.'));
+  for(const row of data.rows) {
+    const detail=node('details');
+    detail.append(node('summary',row.workflow+' · '+row.calls+' calls · '+row.provider));
+    detail.append(node('p',[
+      row.model||'Provider default', readable(row.seconds)+' s average',row.errors+' failed',row.retries+' retries',row.unfinished+' unconfirmed',
+      'Input '+readable(row.inputs), 'Cached '+readable(row.cached),'Output '+readable(row.outputs),
+      row.unmetered+' calls without input counts', row.proposed+' proposed actions or decisions',
+      'Estimated API charge '+(row.estimate==null?'unavailable':'$'+row.estimate.toFixed(6))].join(' · ')));
+    box.append(detail);
+  }
+  for(const item of data.comparisons) box.append(node('p',routeNames[item.route]+': '+item.agreements+' of '+item.samples+' agreed with the current workflow (all time).'));
+  if(data.outcomes.length) box.append(node('p',data.outcomes.map(x=>x.kind+' '+x.total).join(' · ')));
+  box.append(node('small','Model accounting starts with this update.'));
+  if(loadSettings){
+    usageForm.elements.cap.value=data.settings.cap;
+    usageForm.elements.zdr.checked=data.settings.zdr;
+    for(const source of Object.keys(routeNames)) usageForm.elements[source].value=data.settings.routes[source];
+  }
+}
+usagePanel.ontoggle=()=>{if(usagePanel.open)showUsage(true).catch(e=>notice(e.message));};
+$('#usage-days').onchange=()=>showUsage(false).catch(e=>notice(e.message));
+usageForm.onsubmit=async e=>{
+  e.preventDefault();
+  try {
+    const fields=usageForm.elements;
+    await act({action:'usage_settings',cap:Number(fields.cap.value),zdr:fields.zdr.checked,key:fields.jevKey.value,
+      routes:Object.fromEntries(Object.keys(routeNames).map(k=>[k,fields[k].value]))});
+    fields.jevKey.value='';saved('Workflow settings saved');await showUsage(true);
+  }catch(error){notice(error.message);}
+};

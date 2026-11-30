@@ -19,6 +19,17 @@ class AdaptiveResponsibility(unittest.TestCase):
         return dict(task=ident,verdict='mine',confidence='high',owner='nathalia',basis='direct_request',quote='please approve the budget.',reason='Explicit personal request',**fields)
     def apply(self,ident,d=None,context=None):
         return r.apply(self.db,r.snapshot(self.db,ident,self.config),context or self.context,d or self.decision(ident),self.config)
+    def test_periodic_source_recheck_only_spends_again_on_new_evidence(self):
+        ident=self.task()
+        predict=Mock(return_value=({'decisions':[{'task':ident,'verdict':'unclear'}]},{}))
+        read=Mock(return_value=self.context)
+        r.review(self.db,self.settings,predict,read,now=10000)
+        r.review(self.db,self.settings,predict,read,now=14000)
+        self.assertEqual(predict.call_count,1)
+        read.return_value={'messages':[{'text':'Juan now owns this.'}]}
+        r.review(self.db,self.settings,predict,read,now=18000)
+        self.assertEqual(predict.call_count,2)
+
     def test_clear_request_activates_and_automatic_choices_are_not_examples(self):
         t=self.task();self.assertTrue(self.apply(t));self.assertTrue(attention.eligible(self.db,t))
         self.assertEqual(attention.corrections(self.db,self.config),[])

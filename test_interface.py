@@ -181,7 +181,7 @@ class Pages(unittest.TestCase):
             self.assertEqual(text.count('<option'), text.count('</option>'), page)
             parser = Options(); parser.feed(text); pages[page] = parser.selects
         self.assertIn('en', pages['meetings.html']['language'])
-        self.assertIn('anthropic', pages['meetings.html']['provider'])
+        self.assertEqual(set(pages['meetings.html']['provider']), {'inherit','ollama','private'})
         self.assertIn('claude', pages['index.html']['talk-target'])
 
 

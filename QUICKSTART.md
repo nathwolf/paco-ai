@@ -517,3 +517,11 @@ The internal notification gates remain ready for a reliable native provider, but
 unknown status is not proof that Mac Focus is off. Any previous observation expires
 after 45 seconds. Automatic Mac Focus support must be validated with Focus both
 on and off before being advertised again.
+
+## Workflow usage and routing
+
+Open **Controls → Usage & workflow models** for the last 7 or 30 days. The daily background Codex limit defaults to 10 attempts on this Mac. Direct conversations have a separate path. Missing token counts or prices appear as unavailable. The local ledger records counts, timing, and hashes without storing prompts.
+
+To try Jev, enable zero data retention for your organization in TypeSafe, save the API key in Paco, confirm the retention setting, and select **Compare only** for the sources you want to evaluate. Ownership verification uses the enabled source for each task. Completion verification needs email, and merge and reply verification need tasks. Screen activity and raw transcripts are excluded from Jev.
+
+**Use evaluated route** runs labeled examples and checks recent shadow comparisons. Project tagging uses tasks you tagged manually. A failed evaluation leaves the previous route active. In evaluated mode, clear informational items can skip extraction, and high-confidence tags can be applied directly. For ownership, completion, merges, and complex replies, a second judgment checks the proposed action before it takes effect. Select **Off** for a source to restore its usual route.

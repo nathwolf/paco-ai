@@ -90,7 +90,7 @@ def prepare_answer(db, config, model, post, history, predict=None):
     payload=dict(project_briefs=project_brains.context(db),project_trackers=project_tracking.summaries(db),current_message=message,local_time=datetime.now().astimezone().isoformat(timespec='seconds'),
         tasks=context,projects=[dict(r) for r in db.execute('SELECT id,name,area FROM project')],
         pending_proposals=proposals,history=history)
-    value=predict(payload) if predict else models.complete(model,PROMPT,payload,'mattermost')[0]
+    value=predict(payload) if predict else models.for_workflow('direct message')(model,PROMPT,payload,'mattermost')[0]
     actions=value.get('actions',[]);answer=value.get('answer','')
     if not isinstance(actions,list) or len(actions)>10 or not isinstance(answer,str) or len(answer)>10000:
         raise ValueError('Invalid Paco response')
